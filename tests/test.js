@@ -713,6 +713,16 @@ asyncTests.push(async () => {
         'autoplay backup: hard reload',
     );
 
+    bw = breakWorker({
+        End: { since: Date.now(), cleanPolls: 2, bounces: 0 },
+        LastCommittedBackupPlayerType: 'picture-by-picture',
+    });
+    assertDeepEq(
+        reloads(await lastClean(bw)).map((m) => m.kind),
+        ['early'],
+        'picture-by-picture backup: hard reload',
+    );
+
     bw = breakWorker({ End: { since: Date.now(), cleanPolls: 2, bounces: 0 } });
     assertEq(reloads(await lastClean(bw)).length, 0, 'no-strip break without a backup: no reload');
 
@@ -1341,9 +1351,39 @@ asyncTests.push(async () => {
         'no-strip backup swap with softReloadNoStrip=false: hard reload',
     );
     assertDeepEq(
-        await endReloadKinds({ ...swap, backupAds: { site: 6, popout: 6, mobile_web: 6, embed: 6 } }),
+        await endReloadKinds({
+            ...swap,
+            backupAds: { site: 6, popout: 6, mobile_web: 6, embed: 6, 'picture-by-picture': 6 },
+        }),
         ['early'],
         'no-strip break on the autoplay backup: hard reload (token refresh restores Source quality)',
+    );
+    const pbyp = SCENARIOS['ad break, every Source backup ad-laden (picture-by-picture)'];
+    const pbypRun = (await runScenario(BUILT, pbyp)).transcript;
+    const pbypAdPolls = pbypRun.filter((t) => t.label.startsWith('phase 1'));
+    assert(
+        pbypAdPolls.every((t) => t.body.includes('backup-picture-by-picture/') && !t.body.includes('/ad/')),
+        'every Source backup ad-laden: served from the clean picture-by-picture backup, no ad segments',
+    );
+    assert(
+        pbypRun
+            .flatMap((t) => t.messages)
+            .some((m) => m.key === 'FetchRequest' && m.body.includes('"playerType":"picture-by-picture"')),
+        'picture-by-picture token requested by the worker',
+    );
+    assertDeepEq(
+        await endReloadKinds(pbyp),
+        ['early'],
+        'no-strip break on the picture-by-picture backup: hard reload (token refresh restores Source quality)',
+    );
+    const pbypOff = (
+        await runScenario(BUILT, { ...pbyp, localStorage: { twitchAdSolutions_pictureByPictureBackup: 'false' } })
+    ).transcript;
+    assert(
+        !pbypOff
+            .flatMap((t) => t.messages)
+            .some((m) => m.key === 'FetchRequest' && m.body.includes('picture-by-picture')),
+        'pictureByPictureBackup=false: no picture-by-picture token requested',
     );
     // Pinning: break 1 commits popout (site is ad-laden). Break 2 starts with the pinned popout
     // (warm cache, no token fetch) unless pinning is off, where site comes first again.

@@ -120,10 +120,18 @@ export const SCENARIOS = {
         ],
     },
     'ad break, every backup ad-laden (strip + recovery)': {
-        backupAds: { site: 6, popout: 6, mobile_web: 6, embed: 6, autoplay: 6 },
+        backupAds: { site: 6, popout: 6, mobile_web: 6, embed: 6, 'picture-by-picture': 6, autoplay: 6 },
         phases: [
             { ads: 0, polls: 2 },
             { ads: 6, polls: 6 },
+            { ads: 0, polls: 4 },
+        ],
+    },
+    'ad break, every Source backup ad-laden (picture-by-picture)': {
+        backupAds: { site: 6, popout: 6, mobile_web: 6, embed: 6, autoplay: 6 },
+        phases: [
+            { ads: 0, polls: 2 },
+            { ads: 4, polls: 3 },
             { ads: 0, polls: 4 },
         ],
     },

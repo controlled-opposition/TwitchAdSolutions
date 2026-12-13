@@ -1,4 +1,12 @@
-export type PlayerType = 'site' | 'popout' | 'mobile_web' | 'embed' | 'autoplay' | (string & {});
+export type PlayerType = 'site' | 'popout' | 'mobile_web' | 'embed' | 'autoplay' | 'picture-by-picture' | (string & {});
+
+// Backup types whose tokens only get a 360p ladder: committing one needs a token refresh ('early'
+// reload) to get back to Source, and is never pinned.
+export const LOW_QUALITY_PLAYER_TYPES: readonly PlayerType[] = ['picture-by-picture', 'autoplay'];
+
+export function isLowQualityPlayerType(playerType: PlayerType | null): boolean {
+    return playerType !== null && LOW_QUALITY_PLAYER_TYPES.includes(playerType);
+}
 
 export type VideoCodecFamily = 'avc' | 'hevc' | 'av1' | 'unknown';
 
@@ -99,6 +107,7 @@ export interface SharedConfig {
     PinBackupPlayerType: boolean;
     PreferLowQualityBackup: boolean;
     FastAutoplayFirstTry: boolean;
+    PictureByPictureBackup: boolean;
     BackupSwapFirst: boolean;
     DisableAdSpoofing: boolean;
     SoftReloadNoStrip: boolean;

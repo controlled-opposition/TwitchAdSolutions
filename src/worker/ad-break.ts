@@ -1,4 +1,5 @@
 import type { AdBreak, StreamInfo } from '../shared/types.ts';
+import { isLowQualityPlayerType } from '../shared/types.ts';
 
 const AD_END_CLEAN_POLLS = 3;
 const AD_END_MAX_WAIT_MS = 12000;
@@ -72,7 +73,7 @@ type BreakEndAction =
     | { action: 'none' };
 
 /**
- * Leaving autoplay (360p) needs an access-token refresh, which only an 'early' reload does. A soft
+ * Leaving a low-quality backup (autoplay, picture-by-picture: 360p) needs an access-token refresh, which only an 'early' reload does. A soft
  * reload keeps the MediaSource buffer, so once BLANK_MP4/recovery segments went in only a hard
  * reload avoids A/V desync.
  */
@@ -84,8 +85,8 @@ export function decideBreakEndAction(
     const codecSwapped = streamInfo.CodecSwap !== 'native';
     if (brk.StrippedSegments === 0) {
         const committed = brk.LastCommittedBackupPlayerType;
-        if (committed === 'autoplay') {
-            return { action: 'reload', kind: 'early', reason: 'autoplay (360p) — restoring Source quality' };
+        if (isLowQualityPlayerType(committed)) {
+            return { action: 'reload', kind: 'early', reason: committed + ' (360p) — restoring Source quality' };
         }
         if (committed || codecSwapped) {
             const what = committed || 'codec swap';

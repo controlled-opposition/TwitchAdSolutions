@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/controlled-opposition/TwitchAdSolutions
-// @version      69.4.2
+// @version      69.5.0
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -163,6 +163,9 @@
       // autoplay tokens only get a 360p variant ladder
       // Field data: every observed channel serves ads on every Source-tier backup type.
       FastAutoplayFirstTry: true,
+      // The stream Twitch shows beside the ad in its picture-by-picture ad format. Twitch needs it
+      // ad-free for that format to work, so it can stay clean when every other type has the ad.
+      PictureByPictureBackup: true,
       // Users report fewer loading circles than with stripping in place (no MediaSource mixing).
       BackupSwapFirst: true,
       // Off: Twitch may fingerprint the always-complete beacon pattern while still answering 200
@@ -410,6 +413,12 @@
       when: "false",
       field: "FastAutoplayFirstTry",
       message: "FastAutoplayFirstTry disabled via localStorage — full Source-tier probe on every break (no autoplay fast-path)"
+    },
+    {
+      key: "pictureByPictureBackup",
+      when: "false",
+      field: "PictureByPictureBackup",
+      message: "PictureByPictureBackup disabled via localStorage — no picture-by-picture low-quality backup"
     },
     {
       key: "backupSwapFirst",
@@ -1247,6 +1256,9 @@
       // autoplay tokens only get a 360p variant ladder
       // Field data: every observed channel serves ads on every Source-tier backup type.
       FastAutoplayFirstTry: true,
+      // The stream Twitch shows beside the ad in its picture-by-picture ad format. Twitch needs it
+      // ad-free for that format to work, so it can stay clean when every other type has the ad.
+      PictureByPictureBackup: true,
       // Users report fewer loading circles than with stripping in place (no MediaSource mixing).
       BackupSwapFirst: true,
       // Off: Twitch may fingerprint the always-complete beacon pattern while still answering 200
@@ -1317,6 +1329,12 @@
       );
     }
     return hooked2;
+  }
+
+  // src/shared/types.ts
+  var LOW_QUALITY_PLAYER_TYPES = ["picture-by-picture", "autoplay"];
+  function isLowQualityPlayerType(playerType) {
+    return playerType !== null && LOW_QUALITY_PLAYER_TYPES.includes(playerType);
   }
 
   // src/worker/state.ts
@@ -1603,8 +1621,8 @@
     const codecSwapped = streamInfo.CodecSwap !== "native";
     if (brk.StrippedSegments === 0) {
       const committed = brk.LastCommittedBackupPlayerType;
-      if (committed === "autoplay") {
-        return { action: "reload", kind: "early", reason: "autoplay (360p) — restoring Source quality" };
+      if (isLowQualityPlayerType(committed)) {
+        return { action: "reload", kind: "early", reason: committed + " (360p) — restoring Source quality" };
       }
       if (committed || codecSwapped) {
         const what = committed || "codec swap";
@@ -2203,7 +2221,8 @@
     return true;
   }
   function backupOrder(streamInfo, brk) {
-    const types = state.PreferLowQualityBackup ? [...state.BackupPlayerTypes, "autoplay"] : [...state.BackupPlayerTypes];
+    const lowQuality = state.PictureByPictureBackup ? ["picture-by-picture", "autoplay"] : ["autoplay"];
+    const types = state.PreferLowQualityBackup ? [...state.BackupPlayerTypes, ...lowQuality] : [...state.BackupPlayerTypes];
     const moveToFront = (t) => {
       const index = types.indexOf(t);
       if (index > 0) {
@@ -2219,9 +2238,17 @@
     if (brk.AutoplayFirst === null) {
       brk.AutoplayFirst = decideAutoplayFirst(streamInfo);
     }
-    if (brk.AutoplayFirst && moveToFront("autoplay") && !brk.LoggedAutoplayOrder) {
-      brk.LoggedAutoplayOrder = true;
-      console.log("[AD DEBUG] Fast-autoplay first-try — prior break exhausted Source-tier; probing autoplay first");
+    if (brk.AutoplayFirst) {
+      let moved = false;
+      for (const t of [...lowQuality].reverse()) {
+        moved = moveToFront(t) || moved;
+      }
+      if (moved && !brk.LoggedAutoplayOrder) {
+        brk.LoggedAutoplayOrder = true;
+        console.log(
+          "[AD DEBUG] Fast-autoplay first-try — prior break exhausted Source-tier; probing " + lowQuality.join(", ") + " first"
+        );
+      }
     }
     if (brk.ContaminatedTypes.size > 0) {
       const clean = types.filter((t) => !brk.ContaminatedTypes.has(t));
@@ -2412,32 +2439,35 @@
       return;
     }
     brk.ActiveBackupPlayerType = backupPlayerType;
-    if (state.PinBackupPlayerType && backupPlayerType !== "autoplay") {
+    const lowQuality = isLowQualityPlayerType(backupPlayerType);
+    if (state.PinBackupPlayerType && !lowQuality) {
       streamInfo.PinnedBackupPlayerType = backupPlayerType;
     }
     console.log(
       `[AD DEBUG] Blocking${brk.IsMidroll ? " midroll " : " "}ads (${backupPlayerType}) — backup found in ${Date.now() - searchStartedAt}ms${coldTokenFetches > 0 ? ` (cold cache: ${coldTokenFetches} token fetch${coldTokenFetches > 1 ? "es" : ""})` : " (warm cache)"}`
     );
     if (brk.Path === "escaped") {
-      const qualityTier = backupPlayerType === "autoplay" ? "360p" : "Source";
+      const qualityTier = lowQuality ? "360p" : "Source";
       console.log(
         "[AD DEBUG] Post-escape backup: " + backupPlayerType + " (" + qualityTier + ") — recovered from sticky-path freeze"
       );
-    } else if (backupPlayerType === "autoplay" && state.PreferLowQualityBackup) {
-      const sourceTried = brk.ContaminatedTypes.size;
+    } else if (lowQuality && state.PreferLowQualityBackup) {
+      const sourceTried = [...brk.ContaminatedTypes].filter((t) => !isLowQualityPlayerType(t)).length;
       if (sourceTried === 0) {
-        console.log("[AD DEBUG] Autoplay backup committed — 360p first-try (PreferLowQualityBackup)");
+        console.log(
+          "[AD DEBUG] Low-quality backup (" + backupPlayerType + ") committed — 360p first-try (PreferLowQualityBackup)"
+        );
         streamInfo.FastAutoplayWins++;
       } else {
         console.log(
-          "[AD DEBUG] Autoplay backup committed — 360p fallback after " + sourceTried + " Source type(s) ad-laden (PreferLowQualityBackup)"
+          "[AD DEBUG] Low-quality backup (" + backupPlayerType + ") committed — 360p fallback after " + sourceTried + " Source type(s) ad-laden (PreferLowQualityBackup)"
         );
       }
       if (state.FastAutoplayFirstTry && sourceTried >= 4) {
         streamInfo.SourceTierExhausted = true;
         streamInfo.FastAutoplayWins = 0;
       }
-    } else if (state.FastAutoplayFirstTry && backupPlayerType !== "autoplay") {
+    } else if (state.FastAutoplayFirstTry && !lowQuality) {
       streamInfo.SourceTierExhausted = false;
       streamInfo.FastAutoplayWins = 0;
     }
@@ -2983,7 +3013,7 @@
   }
 
   // src/page/index.ts
-  var ourTwitchAdSolutionsVersion = 101;
+  var ourTwitchAdSolutionsVersion = 102;
   function main() {
     let _isNested = false;
     try {

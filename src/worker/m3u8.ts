@@ -1,4 +1,5 @@
 import type { AdBreak, PlayerType, ResolutionInfo, StreamInfo } from '../shared/types.ts';
+import { isLowQualityPlayerType } from '../shared/types.ts';
 import { getMatchedAdSignifiers, hasAdTags, stripAdSegments } from './ads.ts';
 import { createAdBreak, decideBreakEndAction, onAdFreePoll, onAdPoll } from './ad-break.ts';
 import { stepEarlyReload } from './early-reload.ts';
@@ -208,8 +209,11 @@ function maybeStartCodecSwap(streamInfo: StreamInfo, brk: AdBreak): boolean {
 }
 
 function backupOrder(streamInfo: StreamInfo, brk: AdBreak): PlayerType[] {
+    // Low-quality types go last, picture-by-picture before autoplay: the last type is the one taken
+    // when every type has ads, and picture-by-picture is the one more likely to be clean.
+    const lowQuality: PlayerType[] = state.PictureByPictureBackup ? ['picture-by-picture', 'autoplay'] : ['autoplay'];
     const types: PlayerType[] = state.PreferLowQualityBackup
-        ? [...state.BackupPlayerTypes, 'autoplay']
+        ? [...state.BackupPlayerTypes, ...lowQuality]
         : [...state.BackupPlayerTypes];
     const moveToFront = (t: PlayerType): boolean => {
         const index = types.indexOf(t);
@@ -226,9 +230,20 @@ function backupOrder(streamInfo: StreamInfo, brk: AdBreak): PlayerType[] {
     if (brk.AutoplayFirst === null) {
         brk.AutoplayFirst = decideAutoplayFirst(streamInfo);
     }
-    if (brk.AutoplayFirst && moveToFront('autoplay') && !brk.LoggedAutoplayOrder) {
-        brk.LoggedAutoplayOrder = true;
-        console.log('[AD DEBUG] Fast-autoplay first-try — prior break exhausted Source-tier; probing autoplay first');
+    if (brk.AutoplayFirst) {
+        // Reverse order, so the low-quality types keep their relative order at the front.
+        let moved = false;
+        for (const t of [...lowQuality].reverse()) {
+            moved = moveToFront(t) || moved;
+        }
+        if (moved && !brk.LoggedAutoplayOrder) {
+            brk.LoggedAutoplayOrder = true;
+            console.log(
+                '[AD DEBUG] Fast-autoplay first-try — prior break exhausted Source-tier; probing ' +
+                    lowQuality.join(', ') +
+                    ' first',
+            );
+        }
     }
     if (brk.ContaminatedTypes.size > 0) {
         const clean = types.filter((t) => !brk.ContaminatedTypes.has(t));
@@ -509,14 +524,15 @@ function commitBackup(
         return;
     }
     brk.ActiveBackupPlayerType = backupPlayerType;
-    if (state.PinBackupPlayerType && backupPlayerType !== 'autoplay') {
+    const lowQuality = isLowQualityPlayerType(backupPlayerType);
+    if (state.PinBackupPlayerType && !lowQuality) {
         streamInfo.PinnedBackupPlayerType = backupPlayerType;
     }
     console.log(
         `[AD DEBUG] Blocking${brk.IsMidroll ? ' midroll ' : ' '}ads (${backupPlayerType}) — backup found in ${Date.now() - searchStartedAt}ms${coldTokenFetches > 0 ? ` (cold cache: ${coldTokenFetches} token fetch${coldTokenFetches > 1 ? 'es' : ''})` : ' (warm cache)'}`,
     );
     if (brk.Path === 'escaped') {
-        const qualityTier = backupPlayerType === 'autoplay' ? '360p' : 'Source';
+        const qualityTier = lowQuality ? '360p' : 'Source';
         console.log(
             '[AD DEBUG] Post-escape backup: ' +
                 backupPlayerType +
@@ -524,14 +540,21 @@ function commitBackup(
                 qualityTier +
                 ') — recovered from sticky-path freeze',
         );
-    } else if (backupPlayerType === 'autoplay' && state.PreferLowQualityBackup) {
-        const sourceTried = brk.ContaminatedTypes.size;
+    } else if (lowQuality && state.PreferLowQualityBackup) {
+        // Only Source-tier types count: a contaminated low-quality type isn't evidence about Source.
+        const sourceTried = [...brk.ContaminatedTypes].filter((t) => !isLowQualityPlayerType(t)).length;
         if (sourceTried === 0) {
-            console.log('[AD DEBUG] Autoplay backup committed — 360p first-try (PreferLowQualityBackup)');
+            console.log(
+                '[AD DEBUG] Low-quality backup (' +
+                    backupPlayerType +
+                    ') committed — 360p first-try (PreferLowQualityBackup)',
+            );
             streamInfo.FastAutoplayWins++;
         } else {
             console.log(
-                '[AD DEBUG] Autoplay backup committed — 360p fallback after ' +
+                '[AD DEBUG] Low-quality backup (' +
+                    backupPlayerType +
+                    ') committed — 360p fallback after ' +
                     sourceTried +
                     ' Source type(s) ad-laden (PreferLowQualityBackup)',
             );
@@ -540,7 +563,7 @@ function commitBackup(
             streamInfo.SourceTierExhausted = true;
             streamInfo.FastAutoplayWins = 0;
         }
-    } else if (state.FastAutoplayFirstTry && backupPlayerType !== 'autoplay') {
+    } else if (state.FastAutoplayFirstTry && !lowQuality) {
         streamInfo.SourceTierExhausted = false;
         streamInfo.FastAutoplayWins = 0;
     }

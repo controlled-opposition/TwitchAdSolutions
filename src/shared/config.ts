@@ -8,6 +8,9 @@ export function defaultSharedConfig(): SharedConfig {
         PreferLowQualityBackup: true, // autoplay tokens only get a 360p variant ladder
         // Field data: every observed channel serves ads on every Source-tier backup type.
         FastAutoplayFirstTry: true,
+        // The stream Twitch shows beside the ad in its picture-by-picture ad format. Twitch needs it
+        // ad-free for that format to work, so it can stay clean when every other type has the ad.
+        PictureByPictureBackup: true,
         // Users report fewer loading circles than with stripping in place (no MediaSource mixing).
         BackupSwapFirst: true,
         // Off: Twitch may fingerprint the always-complete beacon pattern while still answering 200

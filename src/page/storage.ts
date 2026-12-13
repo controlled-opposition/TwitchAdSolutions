@@ -85,6 +85,12 @@ const flagOverrides: { key: string; when: 'true' | 'false'; field: BooleanSettin
             'FastAutoplayFirstTry disabled via localStorage — full Source-tier probe on every break (no autoplay fast-path)',
     },
     {
+        key: 'pictureByPictureBackup',
+        when: 'false',
+        field: 'PictureByPictureBackup',
+        message: 'PictureByPictureBackup disabled via localStorage — no picture-by-picture low-quality backup',
+    },
+    {
         key: 'backupSwapFirst',
         when: 'false',
         field: 'BackupSwapFirst',
