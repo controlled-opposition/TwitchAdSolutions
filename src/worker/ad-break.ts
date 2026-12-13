@@ -28,7 +28,7 @@ export function createAdBreak(textStr: string): AdBreak {
         ContaminatedTypes: new Set(),
         CycleRescued: false,
         AutoplayFirst: null,
-        EarlyReload: { phase: 'armed' },
+        EarlyReload: { phase: 'armed', notBefore: 0 },
         EarlyReloadCount: 0,
         EarlyReloadAtPoll: 0,
         CodecSwapTried: false,
@@ -38,6 +38,7 @@ export function createAdBreak(textStr: string): AdBreak {
         LoggedUnknownSignifiers: false,
         LoggedContamReorder: false,
         LoggedAutoplayOrder: false,
+        LoggedEarlyReloadHeld: false,
     };
 }
 

@@ -25,10 +25,12 @@ export interface RecoverySegment {
     url: string;
 }
 
+// `notBefore`: a reloaded player polls several times within its first second, so the next reload
+// waits out a gap instead of counting those polls.
 export type EarlyReloadState =
-    | { phase: 'armed' }
+    | { phase: 'armed'; notBefore: number }
     | { phase: 'requested'; requestId: number; at: number }
-    | { phase: 'reloaded' };
+    | { phase: 'reloaded'; at: number };
 
 export type BreakPath = 'probing' | 'sticky-csai' | 'escaped';
 
@@ -68,6 +70,7 @@ export interface AdBreak {
     LoggedUnknownSignifiers: boolean;
     LoggedContamReorder: boolean;
     LoggedAutoplayOrder: boolean;
+    LoggedEarlyReloadHeld: boolean;
 }
 
 export type CodecSwapState = 'native' | 'switching' | 'swapped';

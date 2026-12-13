@@ -805,8 +805,17 @@ asyncTests.push(async () => {
     // Next poll: still all stripped, recovery segments (",live") injected. Used to read as
     // "partial" and latch, blocking the rest of the budget.
     er.stepEarlyReload(brk, '');
-    assertEq(brk.EarlyReloadCount, 2, 'still ads: re-armed and fired again within the pod budget');
+    assertEq(brk.EarlyReload.phase, 'armed', 'still ads: re-armed');
+    assertEq(brk.EarlyReloadCount, 1, 'still ads: no second reload within the gap (reloaded player polls fast)');
+    frozen(brk, 6);
+    er.stepEarlyReload(brk, '');
+    assertEq(brk.EarlyReloadCount, 1, 'more stripped polls within the gap: still no reload');
+    brk.EarlyReload.notBefore = Date.now() - 1;
+    er.stepEarlyReload(brk, '');
+    assertEq(brk.EarlyReloadCount, 2, 'gap over: fired again within the pod budget');
     er.settleReload(lastRequest().requestId, 'reloaded');
+    er.stepEarlyReload(brk, '');
+    brk.EarlyReload.notBefore = Date.now() - 1;
     er.stepEarlyReload(brk, '');
     assertEq(brk.EarlyReloadCount, 2, 'budget (one per ad in the pod) is not exceeded');
     assertEq(brk.EarlyReload.phase, 'armed', 'result reported, armed');
@@ -821,6 +830,17 @@ asyncTests.push(async () => {
     assertEq(b2.EarlyReload.phase, 'armed', 'unanswered request times out and re-arms');
     er.settleReload(lastRequest().requestId, 'reloaded');
     assertEq(b2.EarlyReload.phase, 'armed', 'late answer after the timeout is ignored');
+    const b3 = er.createAdBreak('');
+    b3.LastCommittedBackupPlayerType = 'autoplay';
+    b3.ContaminatedTypes.add('autoplay');
+    frozen(b3, 4);
+    const before = posted.length;
+    er.stepEarlyReload(b3, '');
+    assertEq(b3.EarlyReload.phase, 'armed', 'committed backup has ads (every type did): reload held');
+    assertEq(posted.length, before, 'held: no ReloadPlayer sent');
+    b3.ContaminatedTypes.delete('autoplay');
+    er.stepEarlyReload(b3, '');
+    assertEq(b3.EarlyReload.phase, 'requested', 'committed backup clean, still all stripped: reload fires');
 }
 
 // ============================================================
@@ -1332,9 +1352,10 @@ asyncTests.push(async () => {
         'segment',
         'live segments still come from the network',
     );
+    // Live (xqc, Dec 2026): reloading here only tore the player down; a new session got the same ads.
     assert(
-        stripped.flatMap((t) => t.messages).some((m) => m.key === 'ReloadPlayer' && m.kind === 'early'),
-        'all backups ad-laden: early reload requested',
+        !stripped.flatMap((t) => t.messages).some((m) => m.key === 'ReloadPlayer'),
+        'all backups ad-laden: no early reload during the break (backup held)',
     );
     // End-of-break reload after a break that stripped nothing but committed a backup (#129 mode D).
     const endReloadKinds = async (spec) =>

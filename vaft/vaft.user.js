@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/controlled-opposition/TwitchAdSolutions
-// @version      69.5.0
+// @version      69.5.1
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -1587,7 +1587,7 @@
       ContaminatedTypes: /* @__PURE__ */ new Set(),
       CycleRescued: false,
       AutoplayFirst: null,
-      EarlyReload: { phase: "armed" },
+      EarlyReload: { phase: "armed", notBefore: 0 },
       EarlyReloadCount: 0,
       EarlyReloadAtPoll: 0,
       CodecSwapTried: false,
@@ -1596,7 +1596,8 @@
       LoggedAdAttributes: false,
       LoggedUnknownSignifiers: false,
       LoggedContamReorder: false,
-      LoggedAutoplayOrder: false
+      LoggedAutoplayOrder: false,
+      LoggedEarlyReloadHeld: false
     };
   }
   function onAdPoll(brk) {
@@ -1677,6 +1678,7 @@
 
   // src/worker/early-reload.ts
   var REQUEST_TIMEOUT_MS = 1e4;
+  var EARLY_RELOAD_MIN_GAP_MS = 8e3;
   function stepEarlyReload(brk, pathLabel, canFire = true) {
     const er = brk.EarlyReload;
     if (er.phase === "reloaded") {
@@ -1687,10 +1689,10 @@
       } else {
         console.log("[AD DEBUG] Early reload result" + pathLabel + ": still ads — continuing recovery loop");
       }
-      brk.EarlyReload = { phase: "armed" };
+      brk.EarlyReload = { phase: "armed", notBefore: er.at + EARLY_RELOAD_MIN_GAP_MS };
     } else if (er.phase === "requested" && Date.now() - er.at > REQUEST_TIMEOUT_MS) {
       console.log("[AD DEBUG] Early reload request unanswered — re-arming");
-      brk.EarlyReload = { phase: "armed" };
+      brk.EarlyReload = { phase: "armed", notBefore: 0 };
     }
     if (canFire) {
       maybeFire(brk, pathLabel);
@@ -1701,7 +1703,17 @@
     const recoveryThin = recoverySize < 3;
     const maxEarlyReloads = Math.max(recoveryThin ? 2 : 1, brk.PodLength);
     const effectiveThreshold = recoveryThin ? 1 : state.EarlyReloadPollThreshold;
-    if (brk.EarlyReload.phase !== "armed" || state.EarlyReloadPollThreshold <= 0 || brk.ConsecutiveAllStrippedPolls < effectiveThreshold || brk.EarlyReloadCount >= maxEarlyReloads) {
+    if (brk.EarlyReload.phase !== "armed" || Date.now() < brk.EarlyReload.notBefore || state.EarlyReloadPollThreshold <= 0 || brk.ConsecutiveAllStrippedPolls < effectiveThreshold || brk.EarlyReloadCount >= maxEarlyReloads) {
+      return;
+    }
+    const committed = brk.LastCommittedBackupPlayerType;
+    if (committed && brk.ContaminatedTypes.has(committed)) {
+      if (!brk.LoggedEarlyReloadHeld) {
+        brk.LoggedEarlyReloadHeld = true;
+        console.log(
+          "[AD DEBUG] Early reload held" + pathLabel + " — every backup type had ads (" + committed + " committed as last resort), so a new session would too; holding the backup"
+        );
+      }
       return;
     }
     brk.EarlyReloadCount++;
@@ -1719,13 +1731,13 @@
     const er = brk.EarlyReload;
     if (er.phase !== "requested" || er.requestId !== requestId) return;
     if (outcome === "reloaded") {
-      brk.EarlyReload = { phase: "reloaded" };
+      brk.EarlyReload = { phase: "reloaded", at: Date.now() };
     } else if (outcome === "skipped-healthy") {
       brk.EarlyReloadCount = Math.max(0, brk.EarlyReloadCount - 1);
-      brk.EarlyReload = { phase: "armed" };
+      brk.EarlyReload = { phase: "armed", notBefore: 0 };
       console.log("[AD DEBUG] Early reload skipped by main thread (player healthy) — re-armed, budget refunded");
     } else {
-      brk.EarlyReload = { phase: "armed" };
+      brk.EarlyReload = { phase: "armed", notBefore: 0 };
     }
   }
 
@@ -3013,7 +3025,7 @@
   }
 
   // src/page/index.ts
-  var ourTwitchAdSolutionsVersion = 102;
+  var ourTwitchAdSolutionsVersion = 103;
   function main() {
     let _isNested = false;
     try {
