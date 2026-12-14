@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/controlled-opposition/TwitchAdSolutions
-// @version      69.5.1
+// @version      69.5.2
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -2333,7 +2333,9 @@
           }
           if (backupHasAds && !brk.ContaminatedTypes.has(playerType)) {
             brk.ContaminatedTypes.add(playerType);
-            console.log("[AD DEBUG] Backup stream (" + playerType + ") also has ads");
+            console.log(
+              "[AD DEBUG] Backup stream (" + playerType + ") also has ads — keeping its session to recheck without a new token"
+            );
           }
           if (isDoingMinimalRequests) {
             found = candidate;
@@ -2344,6 +2346,9 @@
               "[AD DEBUG] All backup player types ad-laden — taking " + playerType + " as last-resort fallback (strip+recovery path will engage)"
             );
             found = candidate;
+            break;
+          }
+          if (backupHasAds) {
             break;
           }
         }
@@ -3025,7 +3030,7 @@
   }
 
   // src/page/index.ts
-  var ourTwitchAdSolutionsVersion = 103;
+  var ourTwitchAdSolutionsVersion = 104;
   function main() {
     let _isNested = false;
     try {

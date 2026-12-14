@@ -39,7 +39,8 @@ function mediaPlaylist(seq, { ads = 0, prefix = 'live' } = {}) {
  * @param {object} spec
  * @param {Record<string, string>} [spec.localStorage]
  * @param {boolean} [spec.hevc] main stream's top variant is HEVC
- * @param {Record<string, number>} [spec.backupAds] player type -> ad segments in its playlist (default 0 = clean)
+ * @param {Record<string, number | ((sessionAge: number) => number)>} [spec.backupAds] player type -> ad segments in
+ *   its playlist (default 0 = clean); a function gets the polls since that type's token (its session) was minted
  * @param {string[]} [spec.missingToken] player types whose GQL answer has no streamPlaybackAccessToken
  * @param {object} [spec.console] console for the worker (silent by default)
  * @param {(message: object) => string} [spec.reload] the page's answer to a ReloadPlayer (default: reloaded)
@@ -48,6 +49,7 @@ function mediaPlaylist(seq, { ads = 0, prefix = 'live' } = {}) {
 export async function runScenario(scriptPath, spec) {
     let clock = 1_700_000_000_000;
     let seq = 1000;
+    const sessionStart = {};
     let mainAds = 0;
     const transcript = [];
     const worker = startWorker(injectWorker(scriptPath, { localStorage: spec.localStorage }), {
@@ -56,6 +58,7 @@ export async function runScenario(scriptPath, spec) {
         console: spec.console,
         gql: (body) => {
             const playerType = body?.variables?.playerType;
+            sessionStart[playerType] = seq;
             if (spec.missingToken?.includes(playerType)) return { body: JSON.stringify({ data: {} }) };
             return {
                 body: JSON.stringify({
@@ -72,7 +75,8 @@ export async function runScenario(scriptPath, spec) {
             if (url.startsWith('https://main.example/')) return { body: mediaPlaylist(seq, { ads: mainAds }) };
             const backup = url.match(/^https:\/\/backup\.example\/([^/]+)\//);
             if (backup) {
-                const ads = spec.backupAds?.[backup[1]] ?? 0;
+                const spec_ = spec.backupAds?.[backup[1]] ?? 0;
+                const ads = typeof spec_ === 'function' ? spec_(seq - (sessionStart[backup[1]] ?? seq)) : spec_;
                 return { body: mediaPlaylist(seq, { ads, prefix: 'backup-' + backup[1] }) };
             }
             if (url.startsWith('https://edge.example/')) return { body: 'segment' };

@@ -1379,6 +1379,40 @@ asyncTests.push(async () => {
         ['early'],
         'no-strip break on the autoplay backup: hard reload (token refresh restores Source quality)',
     );
+    // Each new token is a new session with its own ad; a held session's ad runs out. Live (Metaphor,
+    // Dec 2026) vaft minted fresh tokens every poll and every type stayed ad-laden for 40s.
+    const sessionAd = (age) => (age < 3 ? 6 : 0);
+    const held = (
+        await runScenario(BUILT, {
+            backupAds: {
+                site: sessionAd,
+                popout: sessionAd,
+                mobile_web: sessionAd,
+                embed: sessionAd,
+                'picture-by-picture': sessionAd,
+                autoplay: sessionAd,
+            },
+            phases: [
+                { ads: 0, polls: 2 },
+                { ads: 6, polls: 8 },
+                { ads: 0, polls: 4 },
+            ],
+        })
+    ).transcript;
+    const tokenRequests = held
+        .flatMap((t) => t.messages)
+        .filter((m) => m.key === 'FetchRequest' && m.body.includes('PlaybackAccessToken'));
+    const tokenTypes = tokenRequests.map((m) => JSON.parse(m.body).variables.playerType);
+    assertEq(
+        tokenTypes.length,
+        new Set(tokenTypes).size,
+        'ad-laden backups: one token per type for the break, sessions rechecked instead of re-minted',
+    );
+    const heldAdPolls = held.filter((t) => t.label.startsWith('phase 1'));
+    assert(
+        heldAdPolls.slice(-3).every((t) => t.body.includes('backup-site/') && !t.body.includes('/ad/')),
+        'ad-laden backups: the site session is served once its own ad is over',
+    );
     const pbyp = SCENARIOS['ad break, every Source backup ad-laden (picture-by-picture)'];
     const pbypRun = (await runScenario(BUILT, pbyp)).transcript;
     const pbypAdPolls = pbypRun.filter((t) => t.label.startsWith('phase 1'));
@@ -1406,10 +1440,10 @@ asyncTests.push(async () => {
             .some((m) => m.key === 'FetchRequest' && m.body.includes('picture-by-picture')),
         'pictureByPictureBackup=false: no picture-by-picture token requested',
     );
-    // Pinning: break 1 commits popout (site is ad-laden). Break 2 starts with the pinned popout
-    // (warm cache, no token fetch) unless pinning is off, where site comes first again.
+    // Pinning: break 1 commits popout (site's session is mid-ad). By break 2 site's kept session is
+    // clean again, so the pinned popout is served only if pinning is on; off, site comes first again.
     const twoBreaks = {
-        backupAds: { site: 6 },
+        backupAds: { site: (age) => (age < 3 ? 6 : 0) },
         phases: [
             { ads: 0, polls: 2 },
             { ads: 4, polls: 2 },
@@ -1417,17 +1451,18 @@ asyncTests.push(async () => {
             { ads: 4, polls: 1 },
         ],
     };
-    const secondBreakTokens = async (localStorage) =>
-        (await runScenario(BUILT, { ...twoBreaks, localStorage })).transcript
-            .filter((t) => t.label === 'phase 3 poll 0')
-            .flatMap((t) => t.messages)
-            .filter((m) => m.key === 'FetchRequest')
-            .map((m) => JSON.parse(m.body).variables.playerType);
-    assertDeepEq(await secondBreakTokens(), [], 'pinned popout tried first in the next break (warm, no token fetch)');
+    const secondBreak = async (localStorage) =>
+        (await runScenario(BUILT, { ...twoBreaks, localStorage })).transcript.find((t) => t.label === 'phase 3 poll 0');
+    const pinned = await secondBreak();
+    assert(pinned.body.includes('backup-popout/'), 'pinned popout served first in the next break');
     assertDeepEq(
-        await secondBreakTokens({ twitchAdSolutions_pinBackupPlayerType: 'false' }),
-        ['site'],
-        'pinBackupPlayerType=false: nothing pinned (site and the other Source types used to be pinned anyway)',
+        pinned.messages.filter((m) => m.key === 'FetchRequest').map((m) => JSON.parse(m.body).variables.playerType),
+        [],
+        'pinned popout: warm session, no token fetch',
+    );
+    assert(
+        (await secondBreak({ twitchAdSolutions_pinBackupPlayerType: 'false' })).body.includes('backup-site/'),
+        'pinBackupPlayerType=false: nothing pinned, site first again',
     );
     // Codec swap the page couldn't do (paused, PiP): back to native, not retried every poll.
     const hevc = await runScenario(BUILT, {

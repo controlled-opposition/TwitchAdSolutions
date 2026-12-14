@@ -352,7 +352,11 @@ async function searchBackup(
                 }
                 if (backupHasAds && !brk.ContaminatedTypes.has(playerType)) {
                     brk.ContaminatedTypes.add(playerType);
-                    console.log('[AD DEBUG] Backup stream (' + playerType + ') also has ads');
+                    console.log(
+                        '[AD DEBUG] Backup stream (' +
+                            playerType +
+                            ') also has ads — keeping its session to recheck without a new token',
+                    );
                 }
                 if (isDoingMinimalRequests) {
                     found = candidate;
@@ -365,6 +369,12 @@ async function searchBackup(
                             ' as last-resort fallback (strip+recovery path will engage)',
                     );
                     found = candidate;
+                    break;
+                }
+                // Keep an ad-laden session: its own ad runs out, while every new token starts a new
+                // session with a new ad. Live (Metaphor, Dec 2026): minting fresh tokens every poll
+                // kept every type ad-laden for 40s (232 usher requests in one break).
+                if (backupHasAds) {
                     break;
                 }
             }

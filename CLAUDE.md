@@ -80,6 +80,7 @@ Worker (per `StreamInfo`):
 - **Early reload** — `AdBreak.EarlyReload` (see above).
 - **Codec swap** — `StreamInfo.CodecSwap`: `native → switching → swapped → native`. The AVC-only master is served unless `native`. Tried once per break; reverts to `native` if the page didn't reload. Every break end with a swap reloads back, stripped or not.
 - **Autoplay first** — `SourceTierExhausted` + `FastAutoplayWins` across breaks; `AdBreak.AutoplayFirst` is decided once per break on its first backup search (every 5th such break re-probes the Source tier).
+- **Backup sessions** — `StreamInfo.BackupEncodingsM3U8Cache` keeps each type's session (its usher encodings) across polls and breaks. An ad-laden session is kept and its playlist re-fetched each poll, not re-minted: every new token is a new session with a new ad (v69.5.2; before, every poll minted a token per type, 232 usher requests in one 68s break). A session is dropped only when its playlist fetch fails.
 - **Recovery segments** — `AdBreak.RecoverySegments`, so a break never replays a previous break's segments.
 - **Page reload seen** — `StreamInfo.ReloadPending`: set on every stream by `TriggeredPlayerReload`; each stream's own next poll stamps `LastPlayerReload` (minimal-requests window, post-ad re-entry guards).
 - **Codec match** — backup variants are picked in the player's codec family when one exists (`getStreamVariantForResolution`); if the committed backup's family still can't be decoded by the player (`isCodecMismatch`, either direction), the poll strips every segment.
