@@ -5,7 +5,7 @@
 import { injectWorker, startWorker } from './harness.js';
 
 const CHANNEL = 'testchan';
-const MASTER_URL = `https://usher.ttvnw.net/api/channel/hls/${CHANNEL}.m3u8?allow_source=true&parent_domains=example.com`;
+const MASTER_URL = `https://usher.ttvnw.net/api/channel/hls/${CHANNEL}.m3u8?allow_source=true&play_session_id=page-play&parent_domains=example.com`;
 
 function encodings(prefix, { hevc = false } = {}) {
     return [
@@ -42,6 +42,9 @@ function mediaPlaylist(seq, { ads = 0, prefix = 'live' } = {}) {
  * @param {Record<string, number | ((sessionAge: number) => number)>} [spec.backupAds] player type -> ad segments in
  *   its playlist (default 0 = clean); a function gets the polls since that type's token (its session) was minted
  * @param {string[]} [spec.missingToken] player types whose GQL answer has no streamPlaybackAccessToken
+ * @param {boolean} [spec.signedIn] the page has captured a login (Authorization) and a Client-Session-Id
+ * @param {boolean} [spec.refuseSignedOut] token requests without Authorization get no token (signed-in pages only)
+ * @param {Record<string, number>} [spec.signedOutBackupAds] like backupAds, for sessions minted signed out
  * @param {object} [spec.console] console for the worker (silent by default)
  * @param {(message: object) => string} [spec.reload] the page's answer to a ReloadPlayer (default: reloaded)
  * @param {Array<{ ads: number, polls: number }>} spec.phases main-stream polls, in order
@@ -56,13 +59,17 @@ export async function runScenario(scriptPath, spec) {
         now: () => clock,
         reload: spec.reload,
         console: spec.console,
-        gql: (body) => {
+        gql: (body, headers) => {
             const playerType = body?.variables?.playerType;
-            sessionStart[playerType] = seq;
+            const signedOut = spec.signedIn && !headers?.Authorization;
             if (spec.missingToken?.includes(playerType)) return { body: JSON.stringify({ data: {} }) };
+            if (signedOut && spec.refuseSignedOut) return { body: JSON.stringify({ data: {} }) };
+            // The session name carries how it was minted, so its playlists can differ.
+            const session = (signedOut ? 'so-' : '') + playerType;
+            sessionStart[session] = seq;
             return {
                 body: JSON.stringify({
-                    data: { streamPlaybackAccessToken: { signature: 'sig-' + playerType, value: 'tok-' + playerType } },
+                    data: { streamPlaybackAccessToken: { signature: 'sig-' + session, value: 'tok-' + session } },
                 }),
             };
         },
@@ -75,7 +82,10 @@ export async function runScenario(scriptPath, spec) {
             if (url.startsWith('https://main.example/')) return { body: mediaPlaylist(seq, { ads: mainAds }) };
             const backup = url.match(/^https:\/\/backup\.example\/([^/]+)\//);
             if (backup) {
-                const spec_ = spec.backupAds?.[backup[1]] ?? 0;
+                const signedOutSession = backup[1].startsWith('so-');
+                const type = signedOutSession ? backup[1].slice(3) : backup[1];
+                const spec_ =
+                    (signedOutSession ? spec.signedOutBackupAds?.[type] : undefined) ?? spec.backupAds?.[type] ?? 0;
                 const ads = typeof spec_ === 'function' ? spec_(seq - (sessionStart[backup[1]] ?? seq)) : spec_;
                 return { body: mediaPlaylist(seq, { ads, prefix: 'backup-' + backup[1] }) };
             }
@@ -91,6 +101,10 @@ export async function runScenario(scriptPath, spec) {
         });
         transcript.push({ label, status: result.status, body: result.body, messages });
     };
+    if (spec.signedIn) {
+        worker.deliver({ key: 'UpdateAuthorizationHeader', value: 'OAuth test' });
+        worker.deliver({ key: 'UpdateClientSession', value: 'page-session' });
+    }
     record('master', await worker.fetch(MASTER_URL));
     // Settle the fire-and-forget requests (ad segment prefetch, spoof beacons) between polls.
     const settle = () => new Promise((resolve) => setTimeout(resolve, 5));

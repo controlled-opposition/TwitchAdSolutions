@@ -71,6 +71,10 @@ export interface AdBreak {
     LoggedContamReorder: boolean;
     LoggedAutoplayOrder: boolean;
     LoggedEarlyReloadHeld: boolean;
+    // Signed-out backup tokens: one device ID per break, and how many types Twitch refused signed out.
+    SignedOutDeviceId: string;
+    SignedOutRefusals: number;
+    LoggedSignedOutTokens: boolean;
 }
 
 export type CodecSwapState = 'native' | 'switching' | 'swapped';
@@ -111,6 +115,7 @@ export interface SharedConfig {
     PreferLowQualityBackup: boolean;
     FastAutoplayFirstTry: boolean;
     PictureByPictureBackup: boolean;
+    SignedOutBackupTokens: boolean;
     BackupSwapFirst: boolean;
     DisableAdSpoofing: boolean;
     SoftReloadNoStrip: boolean;

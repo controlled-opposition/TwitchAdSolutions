@@ -1440,6 +1440,71 @@ asyncTests.push(async () => {
             .some((m) => m.key === 'FetchRequest' && m.body.includes('picture-by-picture')),
         'pictureByPictureBackup=false: no picture-by-picture token requested',
     );
+    // Signed-out backup tokens: on a signed-in page every signed-in session has the ad, the
+    // signed-out ones are clean (ryanbr#338).
+    const signedOutSpec = {
+        signedIn: true,
+        backupAds: { site: 6, popout: 6, mobile_web: 6, embed: 6, 'picture-by-picture': 6, autoplay: 6 },
+        signedOutBackupAds: { site: 0 },
+        phases: [
+            { ads: 0, polls: 2 },
+            { ads: 4, polls: 3 },
+            { ads: 0, polls: 4 },
+        ],
+    };
+    const so = await runScenario(BUILT, signedOutSpec);
+    const soOff = await runScenario(BUILT, {
+        ...signedOutSpec,
+        localStorage: { twitchAdSolutions_signedOutBackupTokens: 'false' },
+    });
+    const soOffUsher = () => soOff.worker.requested.filter((u) => u.includes('sig=sig-'));
+    const soAdPolls = so.transcript.filter((t) => t.label.startsWith('phase 1'));
+    assert(
+        soAdPolls.every((t) => t.body.includes('backup-so-site/') && !t.body.includes('/ad/')),
+        'signed-in page: the clean signed-out site session is served',
+    );
+    const soTokens = so.transcript
+        .flatMap((t) => t.messages)
+        .filter((m) => m.key === 'FetchRequest' && m.body.includes('PlaybackAccessToken'));
+    assert(soTokens.length > 0, 'signed-out: a token was requested');
+    assert(
+        soTokens.every(
+            (m) => !m.headers.Authorization && !m.headers['Client-Session-Id'] && !m.headers['Client-Integrity'],
+        ),
+        'signed-out token requests carry no login, session or integrity header',
+    );
+    const soUsher = so.worker.requested.filter((u) => u.includes('sig=sig-so-'));
+    assert(
+        soUsher.length > 0 && soUsher.every((u) => new URL(u).searchParams.get('play_session_id') !== 'page-play'),
+        'signed-out usher request does not reuse the page play session',
+    );
+    const signedInUsher = soOffUsher();
+    assert(
+        signedInUsher.length > 0 &&
+            signedInUsher.every((u) => new URL(u).searchParams.get('play_session_id') === 'page-play'),
+        'signed-in usher request keeps the page play session',
+    );
+    const refused = await runScenario(BUILT, { ...signedOutSpec, refuseSignedOut: true });
+    const refusedTokens = refused.transcript
+        .flatMap((t) => t.messages)
+        .filter((m) => m.key === 'FetchRequest' && m.body.includes('PlaybackAccessToken'));
+    assertEq(
+        refusedTokens.filter((m) => !m.headers.Authorization).length,
+        2,
+        'signed-out refused: two types tried signed out, then the rest of the break asks signed in',
+    );
+    assert(
+        refusedTokens.some((m) => m.headers.Authorization === 'OAuth test'),
+        'signed-out refused: falls back to signed-in tokens',
+    );
+
+    assert(
+        soOff.transcript
+            .flatMap((t) => t.messages)
+            .filter((m) => m.key === 'FetchRequest' && m.body.includes('PlaybackAccessToken'))
+            .every((m) => m.headers.Authorization === 'OAuth test'),
+        'signedOutBackupTokens=false: every token request is signed in',
+    );
     // Pinning: break 1 commits popout (site's session is mid-ad). By break 2 site's kept session is
     // clean again, so the pinned popout is served only if pinning is on; off, site comes first again.
     const twoBreaks = {
@@ -1548,6 +1613,8 @@ asyncTests.push(async () => {
         const logs = [];
         const { transcript } = await runScenario(BUILT, {
             missingToken,
+            // The signed-in retry is what this checks; signed-out requests would double the count.
+            localStorage: { twitchAdSolutions_signedOutBackupTokens: 'false' },
             console: { log: (...a) => logs.push(a.join(' ')), info() {}, warn() {}, error() {}, debug() {} },
             phases: [
                 { ads: 0, polls: 2 },

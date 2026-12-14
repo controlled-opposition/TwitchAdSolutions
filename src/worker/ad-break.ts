@@ -1,5 +1,6 @@
 import type { AdBreak, StreamInfo } from '../shared/types.ts';
 import { isLowQualityPlayerType } from '../shared/types.ts';
+import { randomDeviceId } from './gql.ts';
 
 const AD_END_CLEAN_POLLS = 3;
 const AD_END_MAX_WAIT_MS = 12000;
@@ -39,6 +40,9 @@ export function createAdBreak(textStr: string): AdBreak {
         LoggedContamReorder: false,
         LoggedAutoplayOrder: false,
         LoggedEarlyReloadHeld: false,
+        SignedOutDeviceId: randomDeviceId(),
+        SignedOutRefusals: 0,
+        LoggedSignedOutTokens: false,
     };
 }
 

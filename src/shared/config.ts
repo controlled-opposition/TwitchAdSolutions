@@ -11,6 +11,9 @@ export function defaultSharedConfig(): SharedConfig {
         // The stream Twitch shows beside the ad in its picture-by-picture ad format. Twitch needs it
         // ad-free for that format to work, so it can stay clean when every other type has the ad.
         PictureByPictureBackup: true,
+        // Twitch gives a signed-in viewer's ad break to every player type on the account; signed-out
+        // tokens can come back clean (ryanbr#338). Upstream and TTV-AB request them by default.
+        SignedOutBackupTokens: true,
         // Users report fewer loading circles than with stripping in place (no MediaSource mixing).
         BackupSwapFirst: true,
         // Off: Twitch may fingerprint the always-complete beacon pattern while still answering 200

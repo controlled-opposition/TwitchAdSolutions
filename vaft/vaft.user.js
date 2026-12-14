@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/controlled-opposition/TwitchAdSolutions
-// @version      69.5.2
+// @version      69.6.0
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
 // @downloadURL  https://github.com/controlled-opposition/TwitchAdSolutions/raw/master/vaft/vaft.user.js
@@ -166,6 +166,9 @@
       // The stream Twitch shows beside the ad in its picture-by-picture ad format. Twitch needs it
       // ad-free for that format to work, so it can stay clean when every other type has the ad.
       PictureByPictureBackup: true,
+      // Twitch gives a signed-in viewer's ad break to every player type on the account; signed-out
+      // tokens can come back clean (ryanbr#338). Upstream and TTV-AB request them by default.
+      SignedOutBackupTokens: true,
       // Users report fewer loading circles than with stripping in place (no MediaSource mixing).
       BackupSwapFirst: true,
       // Off: Twitch may fingerprint the always-complete beacon pattern while still answering 200
@@ -419,6 +422,12 @@
       when: "false",
       field: "PictureByPictureBackup",
       message: "PictureByPictureBackup disabled via localStorage — no picture-by-picture low-quality backup"
+    },
+    {
+      key: "signedOutBackupTokens",
+      when: "false",
+      field: "SignedOutBackupTokens",
+      message: "SignedOutBackupTokens disabled via localStorage — backup tokens use the page login"
     },
     {
       key: "backupSwapFirst",
@@ -1259,6 +1268,9 @@
       // The stream Twitch shows beside the ad in its picture-by-picture ad format. Twitch needs it
       // ad-free for that format to work, so it can stay clean when every other type has the ad.
       PictureByPictureBackup: true,
+      // Twitch gives a signed-in viewer's ad break to every player type on the account; signed-out
+      // tokens can come back clean (ryanbr#338). Upstream and TTV-AB request them by default.
+      SignedOutBackupTokens: true,
       // Users report fewer loading circles than with stripping in place (no MediaSource mixing).
       BackupSwapFirst: true,
       // Off: Twitch may fingerprint the always-complete beacon pattern while still answering 200
@@ -1561,6 +1573,87 @@
     return lines.join("\n");
   }
 
+  // src/worker/post.ts
+  function postToPage(message) {
+    postMessage(message);
+  }
+
+  // src/worker/gql.ts
+  var pendingFetchRequests = /* @__PURE__ */ new Map();
+  function randomDeviceId() {
+    const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let id = "";
+    for (let i = 0; i < 32; i++) {
+      id += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return id;
+  }
+  function getAccessToken(channelName, playerType, signedOutDeviceId) {
+    const body = {
+      operationName: "PlaybackAccessToken",
+      variables: {
+        isLive: true,
+        login: channelName,
+        isVod: false,
+        vodID: "",
+        playerType,
+        platform: playerType === "autoplay" ? "android" : "web"
+      },
+      extensions: {
+        persistedQuery: {
+          version: 1,
+          sha256Hash: "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9"
+        }
+      }
+    };
+    return gqlRequest(body, signedOutDeviceId);
+  }
+  function gqlRequest(body, signedOutDeviceId) {
+    if (!state.GQLDeviceID) {
+      state.GQLDeviceID = randomDeviceId();
+    }
+    const headers = signedOutDeviceId ? {
+      "Client-ID": state.ClientID,
+      "X-Device-Id": signedOutDeviceId,
+      ...state.ClientVersion && { "Client-Version": state.ClientVersion }
+    } : {
+      "Client-ID": state.ClientID,
+      "X-Device-Id": state.GQLDeviceID,
+      // Omitted when logged out: an undefined value would go out as the literal header "Authorization: undefined".
+      ...state.AuthorizationHeader && { Authorization: state.AuthorizationHeader },
+      ...state.ClientIntegrityHeader && { "Client-Integrity": state.ClientIntegrityHeader },
+      ...state.ClientVersion && { "Client-Version": state.ClientVersion },
+      ...state.ClientSession && { "Client-Session-Id": state.ClientSession }
+    };
+    return new Promise((resolve, reject) => {
+      const requestId = Math.random().toString(36).substring(2, 15);
+      const fetchRequest = {
+        id: requestId,
+        url: "https://gql.twitch.tv/gql",
+        options: {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers
+        }
+      };
+      const timeoutId = setTimeout(() => {
+        if (pendingFetchRequests.has(requestId)) {
+          pendingFetchRequests.delete(requestId);
+          reject(new Error("FetchRequest timed out"));
+        }
+      }, 15e3);
+      pendingFetchRequests.set(requestId, {
+        resolve,
+        reject,
+        timeoutId
+      });
+      postToPage({
+        key: "FetchRequest",
+        value: fetchRequest
+      });
+    });
+  }
+
   // src/worker/ad-break.ts
   var AD_END_CLEAN_POLLS = 3;
   var AD_END_MAX_WAIT_MS = 12e3;
@@ -1597,7 +1690,10 @@
       LoggedUnknownSignifiers: false,
       LoggedContamReorder: false,
       LoggedAutoplayOrder: false,
-      LoggedEarlyReloadHeld: false
+      LoggedEarlyReloadHeld: false,
+      SignedOutDeviceId: randomDeviceId(),
+      SignedOutRefusals: 0,
+      LoggedSignedOutTokens: false
     };
   }
   function onAdPoll(brk) {
@@ -1649,11 +1745,6 @@
   }
   function cycleRescuedCleanly(brk) {
     return brk.CycleRescued && brk.TotalAllStrippedPolls <= 2 && brk.EarlyReloadCount === 0;
-  }
-
-  // src/worker/post.ts
-  function postToPage(message) {
-    postMessage(message);
   }
 
   // src/worker/reload.ts
@@ -1902,75 +1993,6 @@
       lines[i + 1] = target.Url + " ".repeat(i + 1);
     }
     return lines.join("\n");
-  }
-
-  // src/worker/gql.ts
-  var pendingFetchRequests = /* @__PURE__ */ new Map();
-  function getAccessToken(channelName, playerType) {
-    const body = {
-      operationName: "PlaybackAccessToken",
-      variables: {
-        isLive: true,
-        login: channelName,
-        isVod: false,
-        vodID: "",
-        playerType,
-        platform: playerType === "autoplay" ? "android" : "web"
-      },
-      extensions: {
-        persistedQuery: {
-          version: 1,
-          sha256Hash: "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9"
-        }
-      }
-    };
-    return gqlRequest(body);
-  }
-  function gqlRequest(body) {
-    if (!state.GQLDeviceID) {
-      state.GQLDeviceID = "";
-      const dcharacters = "abcdefghijklmnopqrstuvwxyz0123456789";
-      const dcharactersLength = dcharacters.length;
-      for (let i = 0; i < 32; i++) {
-        state.GQLDeviceID += dcharacters.charAt(Math.floor(Math.random() * dcharactersLength));
-      }
-    }
-    const headers = {
-      "Client-ID": state.ClientID,
-      "X-Device-Id": state.GQLDeviceID,
-      // Omitted when logged out: an undefined value would go out as the literal header "Authorization: undefined".
-      ...state.AuthorizationHeader && { Authorization: state.AuthorizationHeader },
-      ...state.ClientIntegrityHeader && { "Client-Integrity": state.ClientIntegrityHeader },
-      ...state.ClientVersion && { "Client-Version": state.ClientVersion },
-      ...state.ClientSession && { "Client-Session-Id": state.ClientSession }
-    };
-    return new Promise((resolve, reject) => {
-      const requestId = Math.random().toString(36).substring(2, 15);
-      const fetchRequest = {
-        id: requestId,
-        url: "https://gql.twitch.tv/gql",
-        options: {
-          method: "POST",
-          body: JSON.stringify(body),
-          headers
-        }
-      };
-      const timeoutId = setTimeout(() => {
-        if (pendingFetchRequests.has(requestId)) {
-          pendingFetchRequests.delete(requestId);
-          reject(new Error("FetchRequest timed out"));
-        }
-      }, 15e3);
-      pendingFetchRequests.set(requestId, {
-        resolve,
-        reject,
-        timeoutId
-      });
-      postToPage({
-        key: "FetchRequest",
-        value: fetchRequest
-      });
-    });
   }
 
   // src/worker/spoof.ts
@@ -2375,6 +2397,14 @@
   }
   async function fetchBackupEncodings(streamInfo, brk, playerType, realFetch) {
     try {
+      let spat = null;
+      const signedOut = state.SignedOutBackupTokens && brk.SignedOutRefusals < SIGNED_OUT_MAX_REFUSALS;
+      if (signedOut) {
+        spat = await fetchSignedOutToken(streamInfo, brk, playerType);
+      }
+      if (spat) {
+        return await fetchUsherEncodings(streamInfo, brk, playerType, spat, true, realFetch);
+      }
       const accessTokenResponse = await getAccessToken(streamInfo.ChannelName, playerType);
       if (accessTokenResponse.status !== 200) {
         let errorBody = "";
@@ -2389,7 +2419,7 @@
         return null;
       }
       const accessToken = await accessTokenResponse.json();
-      const spat = accessToken?.data?.streamPlaybackAccessToken || accessToken?.streamPlaybackAccessToken;
+      spat = accessToken?.data?.streamPlaybackAccessToken || accessToken?.streamPlaybackAccessToken || null;
       if (!spat) {
         const errInfo = accessToken?.errors ? " errors: " + JSON.stringify(accessToken.errors).substring(0, 300) : "";
         console.log(
@@ -2397,26 +2427,66 @@
         );
         return "missing-token";
       }
-      const urlInfo = new URL(
-        "https://usher.ttvnw.net/api/" + (state.V2API ? "v2/" : "") + "channel/hls/" + streamInfo.ChannelName + ".m3u8" + streamInfo.UsherParams
-      );
-      urlInfo.searchParams.set("sig", spat.signature);
-      urlInfo.searchParams.set("token", spat.value);
-      const encodingsM3u8Response = await realFetch(urlInfo.href);
-      if (encodingsM3u8Response.status !== 200) {
-        console.log("[AD DEBUG] Usher HTTP " + encodingsM3u8Response.status + " for " + playerType);
-        return null;
-      }
-      const encodingsM3u8 = await encodingsM3u8Response.text();
-      streamInfo.BackupEncodingsM3U8Cache[playerType] = encodingsM3u8;
-      streamInfo.ConsecutiveTokenFetchFailures = 0;
-      streamInfo.LoggedTokenFailureStreak = false;
-      return encodingsM3u8;
+      return await fetchUsherEncodings(streamInfo, brk, playerType, spat, false, realFetch);
     } catch (err) {
       console.log("[AD DEBUG] Access token failed for " + playerType + ": " + err.message);
       recordTokenFetchFailure(streamInfo, brk, playerType);
       return null;
     }
+  }
+  var SIGNED_OUT_MAX_REFUSALS = 2;
+  async function fetchSignedOutToken(streamInfo, brk, playerType) {
+    let refusal;
+    try {
+      const response = await getAccessToken(streamInfo.ChannelName, playerType, brk.SignedOutDeviceId);
+      if (response.status === 200) {
+        const json = await response.json();
+        const spat = json?.data?.streamPlaybackAccessToken || json?.streamPlaybackAccessToken;
+        if (spat) return spat;
+        refusal = "no token" + (json?.errors ? ": " + JSON.stringify(json.errors).substring(0, 200) : "");
+      } else {
+        refusal = "HTTP " + response.status;
+      }
+    } catch (err) {
+      refusal = err.message;
+    }
+    noteSignedOutRefusal(brk, playerType, refusal);
+    return null;
+  }
+  function noteSignedOutRefusal(brk, playerType, refusal) {
+    brk.SignedOutRefusals++;
+    console.log(
+      "[AD DEBUG] Signed-out token refused for " + playerType + " (" + refusal + ")" + (brk.SignedOutRefusals >= SIGNED_OUT_MAX_REFUSALS ? " — asking signed in for the rest of this break" : " — asking signed in instead")
+    );
+  }
+  async function fetchUsherEncodings(streamInfo, brk, playerType, spat, signedOut, realFetch) {
+    const urlInfo = new URL(
+      "https://usher.ttvnw.net/api/" + (state.V2API ? "v2/" : "") + "channel/hls/" + streamInfo.ChannelName + ".m3u8" + streamInfo.UsherParams
+    );
+    urlInfo.searchParams.set("sig", spat.signature);
+    urlInfo.searchParams.set("token", spat.value);
+    if (signedOut) {
+      urlInfo.searchParams.set("play_session_id", randomDeviceId());
+      urlInfo.searchParams.set("p", String(Math.floor(Math.random() * 9999999)));
+    }
+    const encodingsM3u8Response = await realFetch(urlInfo.href);
+    if (encodingsM3u8Response.status !== 200) {
+      if (signedOut) {
+        noteSignedOutRefusal(brk, playerType, "usher HTTP " + encodingsM3u8Response.status);
+      } else {
+        console.log("[AD DEBUG] Usher HTTP " + encodingsM3u8Response.status + " for " + playerType);
+      }
+      return null;
+    }
+    const encodingsM3u8 = await encodingsM3u8Response.text();
+    streamInfo.BackupEncodingsM3U8Cache[playerType] = encodingsM3u8;
+    streamInfo.ConsecutiveTokenFetchFailures = 0;
+    streamInfo.LoggedTokenFailureStreak = false;
+    if (signedOut && !brk.LoggedSignedOutTokens) {
+      brk.LoggedSignedOutTokens = true;
+      console.log("[AD DEBUG] Backup tokens requested signed out (no login, integrity or session headers)");
+    }
+    return encodingsM3u8;
   }
   async function fetchBackupPlaylist(encodingsM3u8, playerType, currentResolution, realFetch) {
     try {
@@ -3030,7 +3100,7 @@
   }
 
   // src/page/index.ts
-  var ourTwitchAdSolutionsVersion = 104;
+  var ourTwitchAdSolutionsVersion = 105;
   function main() {
     let _isNested = false;
     try {

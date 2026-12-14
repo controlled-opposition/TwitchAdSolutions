@@ -5,7 +5,7 @@ import { createAdBreak, decideBreakEndAction, onAdFreePoll, onAdPoll } from './a
 import { stepEarlyReload } from './early-reload.ts';
 import { notifyAdComplete } from './spoof.ts';
 import { getStreamVariantForResolution, isCodecMismatch, isEnhancedCodec } from './playlist.ts';
-import { getAccessToken } from './gql.ts';
+import { getAccessToken, randomDeviceId } from './gql.ts';
 import { requestReload } from './reload.ts';
 import { state } from './state.ts';
 import { postToPage } from './post.ts';
@@ -411,6 +411,14 @@ async function fetchBackupEncodings(
     realFetch: typeof fetch,
 ): Promise<string | null | 'missing-token'> {
     try {
+        let spat: { signature: string; value: string } | null = null;
+        const signedOut = state.SignedOutBackupTokens && brk.SignedOutRefusals < SIGNED_OUT_MAX_REFUSALS;
+        if (signedOut) {
+            spat = await fetchSignedOutToken(streamInfo, brk, playerType);
+        }
+        if (spat) {
+            return await fetchUsherEncodings(streamInfo, brk, playerType, spat, true, realFetch);
+        }
         const accessTokenResponse = await getAccessToken(streamInfo.ChannelName, playerType);
         if (accessTokenResponse.status !== 200) {
             let errorBody = '';
@@ -432,7 +440,7 @@ async function fetchBackupEncodings(
         }
         const accessToken = await accessTokenResponse.json();
         // Twitch nests streamPlaybackAccessToken under data, except for 'embed', where it's top-level.
-        const spat = accessToken?.data?.streamPlaybackAccessToken || accessToken?.streamPlaybackAccessToken;
+        spat = accessToken?.data?.streamPlaybackAccessToken || accessToken?.streamPlaybackAccessToken || null;
         if (!spat) {
             const errInfo = accessToken?.errors
                 ? ' errors: ' + JSON.stringify(accessToken.errors).substring(0, 300)
@@ -446,31 +454,95 @@ async function fetchBackupEncodings(
             );
             return 'missing-token';
         }
-        const urlInfo = new URL(
-            'https://usher.ttvnw.net/api/' +
-                (state.V2API ? 'v2/' : '') +
-                'channel/hls/' +
-                streamInfo.ChannelName +
-                '.m3u8' +
-                streamInfo.UsherParams,
-        );
-        urlInfo.searchParams.set('sig', spat.signature);
-        urlInfo.searchParams.set('token', spat.value);
-        const encodingsM3u8Response = await realFetch(urlInfo.href);
-        if (encodingsM3u8Response.status !== 200) {
-            console.log('[AD DEBUG] Usher HTTP ' + encodingsM3u8Response.status + ' for ' + playerType);
-            return null;
-        }
-        const encodingsM3u8 = await encodingsM3u8Response.text();
-        streamInfo.BackupEncodingsM3U8Cache[playerType] = encodingsM3u8;
-        streamInfo.ConsecutiveTokenFetchFailures = 0;
-        streamInfo.LoggedTokenFailureStreak = false;
-        return encodingsM3u8;
+        return await fetchUsherEncodings(streamInfo, brk, playerType, spat, false, realFetch);
     } catch (err) {
         console.log('[AD DEBUG] Access token failed for ' + playerType + ': ' + (err as Error).message);
         recordTokenFetchFailure(streamInfo, brk, playerType);
         return null;
     }
+}
+
+// After this many types refused signed out, the rest of the break asks signed in.
+const SIGNED_OUT_MAX_REFUSALS = 2;
+
+async function fetchSignedOutToken(
+    streamInfo: StreamInfo,
+    brk: AdBreak,
+    playerType: PlayerType,
+): Promise<{ signature: string; value: string } | null> {
+    let refusal: string;
+    try {
+        const response = await getAccessToken(streamInfo.ChannelName, playerType, brk.SignedOutDeviceId);
+        if (response.status === 200) {
+            const json = await response.json();
+            const spat = json?.data?.streamPlaybackAccessToken || json?.streamPlaybackAccessToken;
+            if (spat) return spat;
+            refusal = 'no token' + (json?.errors ? ': ' + JSON.stringify(json.errors).substring(0, 200) : '');
+        } else {
+            refusal = 'HTTP ' + response.status;
+        }
+    } catch (err) {
+        refusal = (err as Error).message;
+    }
+    noteSignedOutRefusal(brk, playerType, refusal);
+    return null;
+}
+
+function noteSignedOutRefusal(brk: AdBreak, playerType: PlayerType, refusal: string): void {
+    brk.SignedOutRefusals++;
+    console.log(
+        '[AD DEBUG] Signed-out token refused for ' +
+            playerType +
+            ' (' +
+            refusal +
+            ')' +
+            (brk.SignedOutRefusals >= SIGNED_OUT_MAX_REFUSALS
+                ? ' — asking signed in for the rest of this break'
+                : ' — asking signed in instead'),
+    );
+}
+
+async function fetchUsherEncodings(
+    streamInfo: StreamInfo,
+    brk: AdBreak,
+    playerType: PlayerType,
+    spat: { signature: string; value: string },
+    signedOut: boolean,
+    realFetch: typeof fetch,
+): Promise<string | null> {
+    const urlInfo = new URL(
+        'https://usher.ttvnw.net/api/' +
+            (state.V2API ? 'v2/' : '') +
+            'channel/hls/' +
+            streamInfo.ChannelName +
+            '.m3u8' +
+            streamInfo.UsherParams,
+    );
+    urlInfo.searchParams.set('sig', spat.signature);
+    urlInfo.searchParams.set('token', spat.value);
+    if (signedOut) {
+        // The page's own play session would tie the signed-out token back to the signed-in viewer.
+        urlInfo.searchParams.set('play_session_id', randomDeviceId());
+        urlInfo.searchParams.set('p', String(Math.floor(Math.random() * 9999999)));
+    }
+    const encodingsM3u8Response = await realFetch(urlInfo.href);
+    if (encodingsM3u8Response.status !== 200) {
+        if (signedOut) {
+            noteSignedOutRefusal(brk, playerType, 'usher HTTP ' + encodingsM3u8Response.status);
+        } else {
+            console.log('[AD DEBUG] Usher HTTP ' + encodingsM3u8Response.status + ' for ' + playerType);
+        }
+        return null;
+    }
+    const encodingsM3u8 = await encodingsM3u8Response.text();
+    streamInfo.BackupEncodingsM3U8Cache[playerType] = encodingsM3u8;
+    streamInfo.ConsecutiveTokenFetchFailures = 0;
+    streamInfo.LoggedTokenFailureStreak = false;
+    if (signedOut && !brk.LoggedSignedOutTokens) {
+        brk.LoggedSignedOutTokens = true;
+        console.log('[AD DEBUG] Backup tokens requested signed out (no login, integrity or session headers)');
+    }
+    return encodingsM3u8;
 }
 
 async function fetchBackupPlaylist(

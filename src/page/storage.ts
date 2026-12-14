@@ -91,6 +91,12 @@ const flagOverrides: { key: string; when: 'true' | 'false'; field: BooleanSettin
         message: 'PictureByPictureBackup disabled via localStorage — no picture-by-picture low-quality backup',
     },
     {
+        key: 'signedOutBackupTokens',
+        when: 'false',
+        field: 'SignedOutBackupTokens',
+        message: 'SignedOutBackupTokens disabled via localStorage — backup tokens use the page login',
+    },
+    {
         key: 'backupSwapFirst',
         when: 'false',
         field: 'BackupSwapFirst',

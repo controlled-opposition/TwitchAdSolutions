@@ -11,7 +11,25 @@ export const pendingFetchRequests = new Map<
     }
 >();
 
-export function getAccessToken(channelName: string, playerType: PlayerType): Promise<Response> {
+export function randomDeviceId(): string {
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    let id = '';
+    for (let i = 0; i < 32; i++) {
+        id += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return id;
+}
+
+/**
+ * `signedOutDeviceId`: request the token as a signed-out viewer with that device ID, sending none of
+ * the page's login, integrity or session headers. Twitch gives a signed-in viewer's ad break to every
+ * player type on the account (ryanbr#338), so a signed-out token can come back ad-free.
+ */
+export function getAccessToken(
+    channelName: string,
+    playerType: PlayerType,
+    signedOutDeviceId?: string,
+): Promise<Response> {
     const body = {
         operationName: 'PlaybackAccessToken',
         variables: {
@@ -29,26 +47,27 @@ export function getAccessToken(channelName: string, playerType: PlayerType): Pro
             },
         },
     };
-    return gqlRequest(body);
+    return gqlRequest(body, signedOutDeviceId);
 }
-export function gqlRequest(body: object | object[]): Promise<Response> {
+export function gqlRequest(body: object | object[], signedOutDeviceId?: string): Promise<Response> {
     if (!state.GQLDeviceID) {
-        state.GQLDeviceID = '';
-        const dcharacters = 'abcdefghijklmnopqrstuvwxyz0123456789';
-        const dcharactersLength = dcharacters.length;
-        for (let i = 0; i < 32; i++) {
-            state.GQLDeviceID += dcharacters.charAt(Math.floor(Math.random() * dcharactersLength));
-        }
+        state.GQLDeviceID = randomDeviceId();
     }
-    const headers = {
-        'Client-ID': state.ClientID,
-        'X-Device-Id': state.GQLDeviceID,
-        // Omitted when logged out: an undefined value would go out as the literal header "Authorization: undefined".
-        ...(state.AuthorizationHeader && { Authorization: state.AuthorizationHeader }),
-        ...(state.ClientIntegrityHeader && { 'Client-Integrity': state.ClientIntegrityHeader }),
-        ...(state.ClientVersion && { 'Client-Version': state.ClientVersion }),
-        ...(state.ClientSession && { 'Client-Session-Id': state.ClientSession }),
-    };
+    const headers = signedOutDeviceId
+        ? {
+              'Client-ID': state.ClientID,
+              'X-Device-Id': signedOutDeviceId,
+              ...(state.ClientVersion && { 'Client-Version': state.ClientVersion }),
+          }
+        : {
+              'Client-ID': state.ClientID,
+              'X-Device-Id': state.GQLDeviceID,
+              // Omitted when logged out: an undefined value would go out as the literal header "Authorization: undefined".
+              ...(state.AuthorizationHeader && { Authorization: state.AuthorizationHeader }),
+              ...(state.ClientIntegrityHeader && { 'Client-Integrity': state.ClientIntegrityHeader }),
+              ...(state.ClientVersion && { 'Client-Version': state.ClientVersion }),
+              ...(state.ClientSession && { 'Client-Session-Id': state.ClientSession }),
+          };
     return new Promise((resolve, reject) => {
         const requestId = Math.random().toString(36).substring(2, 15);
         const fetchRequest = {

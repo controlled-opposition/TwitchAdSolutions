@@ -104,7 +104,7 @@ export function injectWorker(scriptPath, options = {}) {
  * @param {string} blobSource
  * @param {{
  *   network: (url: string) => Promise<{ status?: number, body: string }> | { status?: number, body: string },
- *   gql?: (body: unknown) => { status?: number, body: string },
+ *   gql?: (body: unknown, headers: Record<string, string>) => { status?: number, body: string },
  *   twitchWorkerJs?: string,
  *   console?: object,
  *   now?: () => number,
@@ -167,7 +167,9 @@ export function startWorker(blobSource, options) {
         }
         if (message.key === 'FetchRequest') {
             const request = message.value;
-            const answer = options.gql ? options.gql(JSON.parse(request.options.body)) : { status: 500, body: '' };
+            const answer = options.gql
+                ? options.gql(JSON.parse(request.options.body), request.options.headers)
+                : { status: 500, body: '' };
             setTimeout(() =>
                 deliver({
                     key: 'FetchResponse',
